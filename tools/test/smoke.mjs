@@ -37,7 +37,8 @@ const errors = [];
 page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(`[${m.type()}] ${m.text()}`); });
 page.on('pageerror', (e) => errors.push(`[pageerror] ${e.message}`));
 
-const url = 'file://' + path.join(root, 'dist/index.html') + '?seed=7';
+// GEMSCULPT_URL=https://... tests a deployed copy instead of dist/index.html.
+const url = (process.env.GEMSCULPT_URL || 'file://' + path.join(root, 'dist/index.html')) + '?seed=7';
 await page.goto(url, { waitUntil: 'load' });
 await new Promise((r) => setTimeout(r, 800));
 await page.screenshot({ path: path.join(outDir, `${device}-0-intro.png`) });
