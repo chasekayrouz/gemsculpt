@@ -8,16 +8,17 @@ import { levels } from './levels.js';
 
 const params = new URLSearchParams(location.search);
 const intParam = (k, d) => { const v = parseInt(params.get(k) ?? '', 10); return Number.isFinite(v) ? v : d; };
-const GEM_COUNT = Math.min(160, Math.max(4, intParam('gems', 32)));
+const GEM_COUNT = Math.min(800, Math.max(4, intParam('gems', 250)));
 const TRAY_CAP = 20;
 const PUBLIC_URL = 'https://chasekayrouz.github.io/gemsculpt/';
 
 const level = levels[0];
 const analysis = analyzeModel(level.build());
 let seed = intParam('seed', Math.floor(Math.random() * 1e9));
-// Secret slots (the name on the cushion) stay disguised until the very end.
+// The secret word (the name on the cushion) is part of the puzzle, but starts
+// camouflaged and gets written in stroke by stroke as the player finds it.
 const secret = level.secret ? analysis.surface.flatMap((s, i) => (level.secret(s) ? [i] : [])) : [];
-const puzzle = new Puzzle(analysis, { count: GEM_COUNT, trayCapacity: TRAY_CAP, seed, exclude: new Set(secret) });
+const puzzle = new Puzzle(analysis, { count: GEM_COUNT, trayCapacity: TRAY_CAP, seed, secret, disguise: level.disguise ?? -1 });
 
 const ui = new UI({ trayCapacity: TRAY_CAP, palette: level.palette, title: level.hiddenTitle ?? level.title });
 const canvas = document.getElementById('stage');
@@ -74,12 +75,20 @@ function deselect() {
 
 // ------------------------------------------------------------------ tapping
 
+// A camouflaged secret slot acts like a set gem, except that the right gem
+// can still be dropped in if the player finds it.
+const camo = (i) => view.calm.has(i);
+const fitsCamo = (i) => !!selected && puzzle.colorAt(selected) === puzzle.target[i];
+
 // Tolerant picking: a direct hit on something useful wins; otherwise snap to
 // the nearest useful slot within a finger's width that isn't hidden behind
 // other gems.
 function smartPick(px, py) {
   const hit = view.pickSlot(px, py);
-  const useful = (i) => (selected ? !puzzle.locked[i] : puzzle.slot[i] >= 0 && !puzzle.locked[i]);
+  const useful = (i) => {
+    if (camo(i)) return fitsCamo(i);
+    return selected ? !puzzle.locked[i] : puzzle.slot[i] >= 0 && !puzzle.locked[i];
+  };
   if (hit && hit.slot != null && useful(hit.slot)) return hit.slot;
 
   const cands = new Set(puzzle.looseSlots());
@@ -116,6 +125,11 @@ function onTap(px, py) {
 
 function handle(t) {
   const color = puzzle.colorAt(t);
+  if (t.kind === SLOT && camo(t.i)) {
+    if (fitsCamo(t.i)) doMove(selected, t);
+    else { view.nudge(t.i); sfx.deny(); }
+    return;
+  }
   if (!selected) {
     if (color < 0) {
       if (t.kind === SLOT) ui.toast('Pick up a loose gem first, then tap this hole');
@@ -146,6 +160,7 @@ function doMove(from, to) {
     },
     onDone: () => {
       for (const f of res.flights) { busy.delete(locKey(f.from)); busy.delete(locKey(f.to)); }
+      view.refreshCalm();
       if (!firstMoveDone && res.locked.length) {
         firstMoveDone = true;
         ui.toast('Sparkly! Keep going ✨', 1600);
@@ -324,6 +339,7 @@ window.gemsculpt = {
   puzzle, view, ui,
   get state() { return state; },
   hint,
+  move: (from, to) => doMove(from, to),
   async solve(stepMs = 0) {
     while (!puzzle.solved && state === 'play') {
       const h = puzzle.findHint(() => 0);

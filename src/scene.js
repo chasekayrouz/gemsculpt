@@ -99,11 +99,14 @@ export class SculptureView {
     this.surface = analysis.surface;
     this.n = this.surface.length;
     this.colors = palette.map((p) => new THREE.Color(p.hex));
-    // Secret slots render in a disguise color until revealSecret().
+    // Secret word slots: their sockets wear the disguise color until the
+    // right gem locks in (a dark socket in the gaps would hint at the
+    // letters). Camouflaged ("calm") slots sit still instead of wiggling.
     this.secretSlots = secret;
     this.secretSet = new Set(secret);
     this.disguise = disguise;
-    this.revealed = !secret.length || disguise < 0;
+    this.revealed = false;
+    this.calm = new Set();
     this.defaultYaw = defaultView.yaw ?? -0.35;
     this.defaultPitch = defaultView.pitch ?? 0.26;
 
@@ -140,6 +143,8 @@ export class SculptureView {
 
     this.dirtyGem = new Set();
     this.dirtySock = new Set();
+    this.dirtyGemColor = new Set();
+    this.dirtySockColor = new Set();
     this.#buildMeshes();
     this.#buildFx();
 
@@ -265,7 +270,7 @@ export class SculptureView {
     const star = starTexture();
     this.ringMat = new THREE.SpriteMaterial({ map: ringTexture(), transparent: true, depthWrite: false });
     this.dotMat = new THREE.SpriteMaterial({ map: dotTexture(), transparent: true, depthWrite: false });
-    this.markers = Array.from({ length: 96 }, () => {
+    this.markers = Array.from({ length: 256 }, () => {
       const g = new THREE.Group();
       const ring = new THREE.Sprite(this.ringMat);
       ring.scale.setScalar(2.4);
@@ -308,6 +313,7 @@ export class SculptureView {
   // Copy the puzzle's state into the visual state (used at start / restart).
   syncFromPuzzle() {
     const p = this.puzzle;
+    this.calm = p.hiddenSecret ? p.hiddenSecret() : new Set();
     this.shownSlot = Int8Array.from(p.slot);
     this.shownLocked = Uint8Array.from(p.locked);
     this.shownTray = Int8Array.from(p.tray);
@@ -326,10 +332,14 @@ export class SculptureView {
     this.#writeTray();
   }
 
-  #isDisguised(i) { return !this.revealed && this.secretSet.has(i); }
-  #gemColor(i) {
-    if (this.#isDisguised(i)) return this.colors[this.disguise];
-    return this.colors[this.shownSlot[i]] || WHITE;
+  #isDisguised(i) { return this.disguise >= 0 && this.secretSet.has(i) && !this.shownLocked[i]; }
+  #gemColor(i) { return this.colors[this.shownSlot[i]] || WHITE; }
+
+  // Re-read which secret slots stay camouflaged (call after moves land).
+  refreshCalm() {
+    const before = this.calm;
+    this.calm = this.puzzle.hiddenSecret ? this.puzzle.hiddenSecret() : new Set();
+    for (const i of before) if (!this.calm.has(i)) this.#writeSlot(i);
   }
 
   #writeSlot(i, t = this.time) {
@@ -339,7 +349,7 @@ export class SculptureView {
     _q.identity();
     _v.copy(p);
     if (scale > 0) {
-      const loose = !this.shownLocked[i];
+      const loose = !this.shownLocked[i] && !this.calm.has(i);
       const sel = this.selected && this.selected.kind === SLOT && this.selected.i === i;
       if (this.intro) {
         const d = this.intro.delay[i];
@@ -381,10 +391,20 @@ export class SculptureView {
     const col = this.#gemColor(i);
     if (this.selected && this.selected.kind === SLOT && this.selected.i === i) {
       _c.copy(col).lerp(WHITE, 0.18 + 0.12 * Math.sin(t * 7));
-      this.gems.setColorAt(i, _c);
     } else {
-      this.gems.setColorAt(i, col);
+      _c.copy(col);
     }
+    this.#setColor(this.gems, this.dirtyGemColor, i, _c);
+  }
+
+  // Only flag a color for upload when it actually changed (wobbling gems
+  // rewrite their matrix every frame but keep their color).
+  #setColor(mesh, dirty, i, color) {
+    const a = mesh.instanceColor.array, k = i * 3;
+    const f = Math.fround;
+    if (a[k] === f(color.r) && a[k + 1] === f(color.g) && a[k + 2] === f(color.b)) return;
+    mesh.setColorAt(i, color);
+    dirty.add(i);
   }
 
   #writeSocket(i, t = this.time) {
@@ -408,7 +428,7 @@ export class SculptureView {
     _s.setScalar(s);
     _m.compose(this.slotPos[i], _q.identity(), _s);
     this.sockets.setMatrixAt(i, _m);
-    this.sockets.setColorAt(i, _c);
+    this.#setColor(this.sockets, this.dirtySockColor, i, _c);
     this.dirtySock.add(i);
   }
 
@@ -624,6 +644,7 @@ export class SculptureView {
           const lockedNow = f.to.kind === SLOT && lockedSet.has(f.to.i);
           if (lockedNow) {
             this.shownLocked[f.to.i] = 1;
+            this.#writeSocket(f.to.i);
             this.pops.set(f.to.i, this.time);
             this.burst(f.to.i, f.color);
           }
@@ -654,19 +675,19 @@ export class SculptureView {
 
   // Instance changes are batched and uploaded once per frame.
   #commit() {
-    for (const [mesh, dirty] of [[this.gems, this.dirtyGem], [this.sockets, this.dirtySock]]) {
-      if (!dirty.size) continue;
-      const m = mesh.instanceMatrix, c = mesh.instanceColor;
-      if (dirty.size > mesh.count / 8) {
-        m.clearUpdateRanges();
-        c.clearUpdateRanges();
-      } else {
-        for (const i of dirty) { m.addUpdateRange(i * 16, 16); c.addUpdateRange(i * 3, 3); }
-      }
-      m.needsUpdate = true;
-      c.needsUpdate = true;
+    const upload = (attr, dirty, stride) => {
+      if (!dirty.size) return;
+      // A few scattered changes: upload just those. Many: one full upload is
+      // cheaper than hundreds of tiny ones.
+      if (dirty.size > 48) attr.clearUpdateRanges();
+      else for (const i of dirty) attr.addUpdateRange(i * stride, stride);
+      attr.needsUpdate = true;
       dirty.clear();
-    }
+    };
+    upload(this.gems.instanceMatrix, this.dirtyGem, 16);
+    upload(this.gems.instanceColor, this.dirtyGemColor, 3);
+    upload(this.sockets.instanceMatrix, this.dirtySock, 16);
+    upload(this.sockets.instanceColor, this.dirtySockColor, 3);
   }
 
   #worldOf(l, out) {
@@ -713,28 +734,22 @@ export class SculptureView {
     }
   }
 
-  // Flip the disguised gems to their real colors, left to right, with sparkles.
+  // Victory sweep along the secret word, left to right, with sparkles.
   // Resolves when done.
   revealSecret(stepMs = 45) {
-    if (this.revealed) return Promise.resolve();
     const order = this.secretSlots.slice().sort((a, b) => this.slotPos[a].x - this.slotPos[b].x || this.slotPos[b].y - this.slotPos[a].y);
+    if (!order.length) { this.revealed = true; return Promise.resolve(); }
     return new Promise((res) => {
       order.forEach((i, k) => setTimeout(() => {
-        this.secretSet.delete(i);
         this.pops.set(i, this.time);
         this.#writeSlot(i);
-        this.#writeSocket(i);
         if (k % 2 === 0) this.burst(i, this.shownSlot[i], 0.7);
         if (k === order.length - 1) { this.revealed = true; res(); }
       }, k * stepMs));
     });
   }
 
-  // Put the disguise back (used on restart).
-  hideSecret() {
-    this.secretSet = new Set(this.secretSlots);
-    this.revealed = !this.secretSlots.length || this.disguise < 0;
-  }
+  hideSecret() { this.revealed = false; }
 
   // Build-up animation: gems pop in from the bottom up.
   playIntro() {
@@ -760,7 +775,7 @@ export class SculptureView {
     for (let k = 0; k < 26; k++) {
       setTimeout(() => {
         const i = Math.floor(Math.random() * this.n);
-        if (this.projectSlot(i).facing > 0.2 && !this.#isDisguised(i)) this.burst(i, this.shownSlot[i], 0.6);
+        if (this.projectSlot(i).facing > 0.2) this.burst(i, this.shownSlot[i], 0.6);
       }, k * 55);
     }
   }
@@ -802,7 +817,7 @@ export class SculptureView {
       if (this.wave && t - this.wave.t0 > 2.0) this.wave = null;
     } else {
       for (const i of this.puzzle.puzzleSlots) {
-        if (!this.shownLocked[i] || this.pops.has(i) || this.nudges.has(i)) this.#writeSlot(i, t);
+        if ((!this.shownLocked[i] && !this.calm.has(i)) || this.pops.has(i) || this.nudges.has(i)) this.#writeSlot(i, t);
       }
       for (const i of this.pops.keys()) this.#writeSlot(i, t);
       for (const i of this.nudges.keys()) this.#writeSlot(i, t);

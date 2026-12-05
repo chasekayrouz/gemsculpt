@@ -8,7 +8,7 @@ A relaxing 3D gem-art puzzle. A sculpture made of sparkly gems is almost finishe
 - **Tap** a glowing spot that matches its color. Gems swap if the spot holds another loose gem.
 - Stuck? The 💡 button shows you a move.
 
-Add `?gems=60` to the URL for a longer puzzle, or `?seed=123` to replay a specific scramble.
+The demo scrambles 250 gems. Add `?gems=80` to the URL for a quicker round (or `?gems=400` for a marathon), or `?seed=123` to replay a specific scramble.
 
 ## Development
 
