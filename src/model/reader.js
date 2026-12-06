@@ -1,13 +1,13 @@
 // A reader propped on her elbows on a low rug. +z is the open book.
 // Broad, unbroken areas of fabric and paper double as playable color regions.
 export const palette = [
-  ['Espresso', '#34232a'], ['Chestnut', '#65413e'], ['Honey', '#d49a75'],
+  ['Onyx', '#100e0f'], ['Charcoal', '#302a28'], ['Honey', '#d49a75'],
   ['Peach', '#f3bb93'], ['Blush', '#de8783'], ['Pearl', '#ffefce'],
   ['Butter', '#edc55f'], ['Denim', '#42708d'], ['Lagoon', '#287d78'],
   ['Rose', '#c9788c'], ['Petal', '#edb6b3'], ['Berry', '#a6445f'],
-  ['Ink', '#28202a'], ['Gold', '#efae51'], ['Sepia', '#ac8067'],
+  ['Ink', '#28202a'], ['Gold', '#efae51'], ['Sepia', '#ac8067'], ['Chestnut', '#65413e'],
 ].map(([name, hex]) => ({ name, hex }));
-const [HAIR, STRAND, TAN, SKIN, CHEEK, PAPER, KNIT, JEANS, COVER, RUG, EDGE, RIBBON, EYE, GOLD, INK] =
+const [HAIR, STRAND, TAN, SKIN, CHEEK, PAPER, KNIT, JEANS, COVER, RUG, EDGE, RIBBON, EYE, GOLD, INK, IRIS] =
   palette.map((_, i) => i);
 
 export function build() {
@@ -71,7 +71,7 @@ export function build() {
   // so eyes, smile and hairline read from both front and three-quarter views.
   // One light-catching facet inside each dark eye survives the phone scale.
   const eye = [' .## ', '#*###', '#o###', ' ooo '];
-  const eyeColors = { '.': HAIR, '#': EYE, '*': PAPER, o: STRAND };
+  const eyeColors = { '.': HAIR, '#': EYE, '*': PAPER, o: IRIS };
   const tilt = 0.19, co = Math.cos(tilt), si = Math.sin(tilt);
   for (let z = -6; z <= 14; z++) for (let y = 3; y <= 25; y++) for (let x = -7; x <= 14; x++) {
     const u = x-3, dy = y-14, dz = z-4;
