@@ -1,4 +1,4 @@
-import { analyzeModel } from './voxels.js';
+import { buildMystery } from './mystery.js';
 import { Puzzle, SLOT, TRAY, sameLoc, locKey } from './game.js';
 import { SculptureView } from './scene.js';
 import { Controls } from './controls.js';
@@ -39,20 +39,17 @@ if (levelNumber < levels.length) {
   next.hidden = false;
 }
 if (stacked) {
-  document.getElementById('intro-sub').textContent = 'Sort the loose patches to reveal the sculpture.';
   document.getElementById('step-pick').textContent = 'Tap a loose gem to lift its whole color patch.';
   document.getElementById('step-place').textContent = 'Tap a glowing region to fill it. Extras stack in the tray.';
 }
-const analysis = analyzeModel(level.build());
+const { stone, sculpture, secret, exclude } = buildMystery(level);
 let seed = intParam('seed', Math.floor(Math.random() * 1e9));
-// The secret word (the name on the cushion) is part of the puzzle, but starts
-// camouflaged and gets written in stroke by stroke as the player finds it.
-const secret = level.secret ? analysis.surface.flatMap((s, i) => (level.secret(s) ? [i] : [])) : [];
-const puzzle = new Puzzle(analysis, { count: GEM_COUNT, trayCapacity: TRAY_CAP, seed, secret, patchColors: level.patchColors, disguise: level.disguise ?? -1 });
+const puzzle = new Puzzle(stone, { count: GEM_COUNT, trayCapacity: TRAY_CAP, seed, secret, exclude, patchColors: level.patchColors, disguise: level.disguise ?? -1 });
 
-const ui = new UI({ stacked, trayCapacity: TRAY_CAP, palette: level.palette, title: level.hiddenTitle ?? level.title });
+const ui = new UI({ stacked, trayCapacity: TRAY_CAP, palette: level.palette, title: level.hiddenTitle ?? 'Mystery' });
 const canvas = document.getElementById('stage');
-const view = new SculptureView(canvas, analysis, level.palette, puzzle, {
+const view = new SculptureView(canvas, stone, level.palette, puzzle, {
+  sculpture,
   defaultView: level.defaultView,
   secret,
   disguise: level.disguise ?? -1,
@@ -213,7 +210,7 @@ function doMove(from, to) {
         firstMoveDone = true;
         if (!stacked) ui.toast('Sparkly! Keep going ✨', 1600);
       }
-      if (puzzle.solved && state === 'play') win();
+      if (!busy.size && puzzle.solved && state === 'play') win();
     },
   });
   return true;
@@ -268,8 +265,9 @@ async function win() {
   relayout();
   view.setTrayVisible(false);
   view.resetView();
-  view.playWave();
   sfx.win();
+  await view.revealSculpture();
+  view.playWave();
   // The big reveal: the name sparkles onto the cushion, letter by letter.
   await wait(1300);
   if (state !== 'won') return;
@@ -287,7 +285,9 @@ async function win() {
 
 function restart() {
   cancelHint();
-  ui.hideWin();
+  ui.hideWin(true);
+  document.getElementById('win-title').textContent = 'You did it!';
+  document.getElementById('win-icon').textContent = '';
   ui.setPlayAgainVisible(false);
   seed = Math.floor(Math.random() * 1e9);
   puzzle.reset(GEM_COUNT, seed);
@@ -295,8 +295,8 @@ function restart() {
   selected = null;
   firstMoveDone = false;
   ui.hideChip();
-  view.hideSecret();
-  ui.setTitle(level.hiddenTitle ?? level.title);
+  view.restoreStone();
+  ui.setTitle(level.hiddenTitle ?? 'Mystery');
   ui.setTrayHidden(false);
   relayout();
   view.setTrayVisible(true);

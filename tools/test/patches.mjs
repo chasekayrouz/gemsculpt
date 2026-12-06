@@ -1,13 +1,29 @@
 // node tools/test/patches.mjs
 import assert from 'node:assert/strict';
 import { levels } from '../../src/levels.js';
+import { buildMystery } from '../../src/mystery.js';
 import { analyzeModel } from '../../src/voxels.js';
 import { Puzzle, SLOT, TRAY, mulberry32 } from '../../src/game.js';
 
 const level = levels[1];
-const analysis = analyzeModel(level.build());
+// Both levels use the same neutral stone recipe. Every visible socket maps
+// to one authored surface voxel of the same color, with a different outline.
+for (const level of levels) {
+  const { stone, sculpture, secret, exclude } = buildMystery(level);
+  const authored = analyzeModel(level.build());
+  const key = (s) => [s.x, s.y, s.z, s.c].join(',');
+  assert.deepEqual(sculpture.surface.map(key).sort(), authored.surface.map(key).sort());
+  assert.deepEqual(stone.surface.map((s) => s.c), sculpture.surface.map((s) => s.c));
+  assert.equal(new Set(stone.surface.map(key)).size, authored.surface.length);
+  assert.notDeepEqual(stone.max, sculpture.max);
+  assert.equal(stone.max[0], stone.max[2]);
+  assert.equal(secret.length, authored.surface.filter((s) => level.secret?.(s)).length);
+  for (const i of secret) assert.ok(!exclude.has(i) && stone.surface[i].clearView);
+}
+
+const { stone: analysis, exclude } = buildMystery(level);
 const make = (count, seed) => new Puzzle(analysis, {
-  count, seed, patchColors: level.patchColors, trayCapacity: level.patchColors.length,
+  count, seed, exclude, patchColors: level.patchColors, trayCapacity: level.patchColors.length,
 });
 const board = (i) => ({ kind: SLOT, i });
 const tray = (i) => ({ kind: TRAY, i });
@@ -62,7 +78,7 @@ for (const count of counts) for (let seed = 1; seed <= 40; seed++) {
   for (const i of p.puzzleSlots) want[p.target[i]]++;
   assert.equal(p.remaining, count);
   if (count === level.defaultGems) {
-    // The old opening could leave the entire face or rug in place.
+    // The default round still scrambles the large majority of each main color.
     for (const name of ['Onyx', 'Peach', 'Rose']) {
       const c = level.palette.findIndex((color) => color.name === name);
       const ids = p.patches.candidates.get(c);

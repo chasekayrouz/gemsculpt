@@ -89,8 +89,10 @@ const shadowTexture = () => canvasTexture(128, (g, s) => {
 });
 
 export class SculptureView {
-  constructor(canvas, analysis, palette, puzzle, { defaultView = {}, secret = [], disguise = -1 } = {}) {
+  constructor(canvas, analysis, palette, puzzle, { sculpture, defaultView = {}, secret = [], disguise = -1 } = {}) {
     this.canvas = canvas;
+    this.stone = analysis;
+    this.sculpture = sculpture;
     this.analysis = analysis;
     this.puzzle = puzzle;
     this.surface = analysis.surface;
@@ -168,10 +170,6 @@ export class SculptureView {
     this.tTrayVisible = 1;
 
     this.syncFromPuzzle();
-    for (const m of [this.gems, this.sockets, this.core]) {
-      m.computeBoundingSphere();
-      m.boundingSphere.radius += 2;
-    }
   }
 
   // ---------------------------------------------------------------- meshes
@@ -207,39 +205,20 @@ export class SculptureView {
     this.sockets.frustumCulled = false;
     this.group.add(this.sockets);
 
-    // Interior filler, one layer deep, so the shell never looks hollow.
-    const inner = this.analysis.inner;
-    const coreMat = new THREE.MeshStandardMaterial({ roughness: 0.9 });
-    this.core = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), coreMat, Math.max(1, inner.length));
-    inner.forEach((v, k) => {
-      _m.makeTranslation(v.pos[0], v.pos[1], v.pos[2]);
-      this.core.setMatrixAt(k, _m);
-      this.core.setColorAt(k, _c.copy(this.colors[v.c] || WHITE).multiplyScalar(0.28));
-    });
-    this.core.count = inner.length;
-    this.core.frustumCulled = false;
-    this.group.add(this.core);
-
-    this.slotPos = this.surface.map((s) => new THREE.Vector3(...s.pos));
-    this.slotNormal = this.surface.map((s) => new THREE.Vector3(...s.normal));
+    this.stoneCore = this.#buildCore(this.stone);
+    this.slotPos = Array.from({ length: n }, () => new THREE.Vector3());
+    this.slotNormal = this.slotPos.map(() => new THREE.Vector3());
+    this.slotAxis = this.slotPos.map(() => new THREE.Vector3());
     this.slotPhase = this.surface.map((_, i) => (i * 2.399) % (Math.PI * 2));
-    // Wobble axis: perpendicular to the normal.
-    this.slotAxis = this.slotNormal.map((nrm) => {
-      const a = Math.abs(nrm.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
-      return a.cross(nrm).normalize();
-    });
 
-    // Contact shadow under the sculpture.
-    const { min, max } = this.analysis;
-    const shadow = new THREE.Mesh(
+    this.shadow = new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1),
       new THREE.MeshBasicMaterial({ map: shadowTexture(), color: 0x24345a, transparent: true, opacity: 0.32, depthWrite: false }),
     );
-    shadow.rotation.x = -Math.PI / 2;
-    shadow.position.set((min[0] + max[0]) / 2, min[1] - 0.52, (min[2] + max[2]) / 2);
-    shadow.scale.set((max[0] - min[0]) * 1.35 + 4, (max[2] - min[2]) * 1.5 + 4, 1);
-    shadow.renderOrder = -1;
-    this.group.add(shadow);
+    this.shadow.rotation.x = -Math.PI / 2;
+    this.shadow.renderOrder = -1;
+    this.group.add(this.shadow);
+    this.#setForm(this.stone, this.stoneCore);
 
     // Tray gems live in world space, positioned by layout().
     const cap = this.puzzle.trayCapacity;
@@ -261,6 +240,38 @@ export class SculptureView {
     this.flyers.frustumCulled = false;
     this.flyers.layers.set(1);
     this.scene.add(this.flyers);
+  }
+
+  #buildCore(model) {
+    const core = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({ roughness: 0.9 }), model.inner.length);
+    model.inner.forEach((v, k) => {
+      core.setMatrixAt(k, _m.makeTranslation(...v.pos));
+      const color = model === this.stone ? _c.setHex(0x555465) : _c.copy(this.colors[v.c]).multiplyScalar(0.28);
+      core.setColorAt(k, color);
+    });
+    core.frustumCulled = false;
+    return core;
+  }
+
+  #setForm(model, core) {
+    if (this.core) this.group.remove(this.core);
+    this.core = core;
+    this.group.add(core);
+    this.analysis = model;
+    this.surface = model.surface;
+    this.surface.forEach((s, i) => {
+      this.slotPos[i].fromArray(s.pos);
+      const n = this.slotNormal[i].fromArray(s.normal);
+      this.slotAxis[i].set(Math.abs(n.y) < 0.9 ? 0 : 1, Math.abs(n.y) < 0.9 ? 1 : 0, 0).cross(n).normalize();
+    });
+    // Picking must cover the new positions even after the mesh has morphed.
+    for (const mesh of [this.gems, this.sockets]) mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(), model.radius + 2);
+    const { min, max } = model;
+    this.shadow.position.set((min[0] + max[0]) / 2, min[1] - 0.52, (min[2] + max[2]) / 2);
+    this.shadow.scale.set((max[0] - min[0]) * 1.35 + 4, (max[2] - min[2]) * 1.5 + 4, 1);
+    this.homePoints = null;
+    if (this.layoutInfo) this.layout(this.layoutInfo);
   }
 
   #buildFx() {
@@ -756,7 +767,43 @@ export class SculptureView {
     });
   }
 
-  hideSecret() { this.revealed = false; }
+  restoreStone() {
+    this.revealed = false;
+    this.wave = null;
+    for (const s of [...this.twinkles, ...this.sparks]) s.visible = false;
+    this.#setForm(this.stone, this.stoneCore);
+  }
+
+  // Each socket keeps its color and identity as its gem travels from the
+  // faceted shell to the sculptor's original coordinates.
+  revealSculpture() {
+    this.group.remove(this.core);
+    this.finalCore ??= this.#buildCore(this.sculpture);
+    this.intro = null;
+    return new Promise((resolve) => {
+      this.assembly = { start: performance.now(), resolve };
+    });
+  }
+
+  #assemble(now) {
+    const elapsed = (now - this.assembly.start) / 1000;
+    const progress = clamp(elapsed / 1.5, 0, 1);
+    for (let i = 0; i < this.n; i++) {
+      const from = this.stone.surface[i].pos, to = this.sculpture.surface[i].pos;
+      const t = easeInOut(clamp(progress * 1.22 - 0.22 * this.slotPhase[i] / (2 * Math.PI), 0, 1));
+      const arc = Math.sin(Math.PI * t);
+      this.slotPos[i].fromArray(from).lerp(_v.fromArray(to), t)
+        .addScaledVector(this.slotNormal[i], arc * 2);
+      this.slotPos[i].y += arc * 2;
+      this.#writeSlot(i);
+      this.#writeSocket(i);
+    }
+    if (progress === 1) {
+      this.#setForm(this.sculpture, this.finalCore);
+      this.assembly.resolve();
+      this.assembly = null;
+    }
+  }
 
   // Build-up animation: gems pop in from the bottom up.
   playIntro() {
@@ -818,7 +865,9 @@ export class SculptureView {
     // Per-frame gem updates. Full refresh during intro/wave, otherwise only
     // the handful of loose, selected, popping or nudged gems.
     const full = this.intro || this.wave;
-    if (full) {
+    if (this.assembly) {
+      this.#assemble(performance.now());
+    } else if (full) {
       for (let i = 0; i < this.n; i++) { this.#writeSlot(i, t); if (this.intro) this.#writeSocket(i, t); }
       if (this.intro && t - this.intro.t0 > 1.8) { this.intro = null; for (let i = 0; i < this.n; i++) this.#writeSocket(i, t); }
       if (this.wave && t - this.wave.t0 > 2.0) this.wave = null;
