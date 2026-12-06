@@ -21,6 +21,8 @@ const _v2 = new THREE.Vector3();
 const _s = new THREE.Vector3();
 const _c = new THREE.Color();
 const _e = new THREE.Euler();
+const flightPosition = new THREE.Vector3(), flightNormal0 = new THREE.Vector3(), flightNormal1 = new THREE.Vector3();
+const flightAxis = new THREE.Vector3(0.3, 1, 0.2).normalize();
 const WHITE = new THREE.Color(1, 1, 1);
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -256,14 +258,14 @@ export class SculptureView {
     this.trayQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.45, -0.62, 0.1));
     this.trayScale = 1;
 
-    // Flying gems.
-    this.flyerPool = Array.from({ length: 8 }, () => {
-      const m = new THREE.Mesh(gemGeo, this.gemMat.clone());
-      m.visible = false;
-      m.layers.set(1);
-      this.scene.add(m);
-      return m;
-    });
+    // All airborne gems share one draw call, including a whole tray stack.
+    this.flyers = new THREE.InstancedMesh(gemGeo, this.gemMat, this.n * 2);
+    this.flyers.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.flyers.setColorAt(0, WHITE);
+    this.flyers.count = 0;
+    this.flyers.frustumCulled = false;
+    this.flyers.layers.set(1);
+    this.scene.add(this.flyers);
   }
 
   #buildFx() {
@@ -317,9 +319,10 @@ export class SculptureView {
     this.shownSlot = Int8Array.from(p.slot);
     this.shownLocked = Uint8Array.from(p.locked);
     this.shownTray = Int8Array.from(p.tray);
-    this.hiddenSlot = new Uint8Array(this.n);
-    this.hiddenTray = new Uint8Array(p.trayCapacity);
-    for (const f of this.flights) f.mesh.visible = false;
+    this.shownCounts = p.trayCounts ? Uint16Array.from(p.trayCounts) : Uint16Array.from(p.tray, (c) => c < 0 ? 0 : 1);
+    this.trayCountsDirty = true;
+    this.selectedSlots = new Set();
+    this.flyers.count = 0;
     this.flights = [];
     this.pops.clear();
     this.nudges.clear();
@@ -345,12 +348,12 @@ export class SculptureView {
   #writeSlot(i, t = this.time) {
     const c = this.shownSlot[i];
     const p = this.slotPos[i];
-    let scale = c < 0 || this.hiddenSlot[i] ? 0 : 1;
+    let scale = c < 0 ? 0 : 1;
     _q.identity();
     _v.copy(p);
     if (scale > 0) {
       const loose = !this.shownLocked[i] && !this.calm.has(i);
-      const sel = this.selected && this.selected.kind === SLOT && this.selected.i === i;
+      const sel = this.selectedSlots.has(i);
       if (this.intro) {
         const d = this.intro.delay[i];
         scale *= easeOutBack(clamp((t - this.intro.t0 - d) / 0.42, 0, 1));
@@ -389,7 +392,7 @@ export class SculptureView {
     this.gems.setMatrixAt(i, _m);
     this.dirtyGem.add(i);
     const col = this.#gemColor(i);
-    if (this.selected && this.selected.kind === SLOT && this.selected.i === i) {
+    if (this.selectedSlots.has(i)) {
       _c.copy(col).lerp(WHITE, 0.18 + 0.12 * Math.sin(t * 7));
     } else {
       _c.copy(col);
@@ -408,7 +411,7 @@ export class SculptureView {
   }
 
   #writeSocket(i, t = this.time) {
-    const empty = this.shownSlot[i] < 0 || this.hiddenSlot[i];
+    const empty = this.shownSlot[i] < 0;
     const tc = this.#isDisguised(i) ? this.colors[this.disguise] : this.colors[this.puzzle.target[i]] || WHITE;
     let s = 1;
     if (empty) {
@@ -437,7 +440,7 @@ export class SculptureView {
     const vis = this.trayVisible;
     for (let j = 0; j < cap; j++) {
       const c = this.shownTray[j];
-      let scale = c < 0 || this.hiddenTray[j] ? 0 : this.trayScale * vis;
+      let scale = c < 0 ? 0 : this.trayScale * vis;
       _v.copy(this.trayPos[j]);
       _q.copy(this.trayQuat);
       const sel = this.selected && this.selected.kind === TRAY && this.selected.i === j;
@@ -472,16 +475,7 @@ export class SculptureView {
     const toWorld = (px, py, out) => out.set((px - W / 2) * k, (H / 2 - py) * k, 0);
 
     const { top, bottom, left = 0, right = W } = L.sculpt;
-    const regionH = Math.max(40, bottom - top) * k;
-    const regionW = Math.max(40, right - left) * k;
-    this.tCenterY = (H / 2 - (top + bottom) / 2) * k;
-    this.tCenterX = ((left + right) / 2 - W / 2) * k;
-    // Fit the default-angle silhouette, but keep the full turning circle from
-    // getting much wider than the screen.
-    const ext = this.#viewExtents(this.defaultYaw, this.defaultPitch);
-    const fitView = Math.min((regionW * 0.95) / ext.w, (regionH * 0.92) / ext.h);
-    const fitTurn = (regionW * 0.6) / this.analysis.radiusXZ;
-    this.tBaseScale = Math.min(fitView, fitTurn);
+    this.#fitHomeView(left, right, top, bottom);
     if (!this.layoutDone) {
       this.baseScale = this.tBaseScale;
       this.centerY = this.tCenterY;
@@ -496,16 +490,39 @@ export class SculptureView {
     this.#writeTray();
   }
 
-  // Projected width/height (voxel units) of the model at a given angle.
-  #viewExtents(yaw, pitch) {
-    _q.setFromEuler(_e.set(pitch, yaw, 0, 'XYZ'));
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const p of this.slotPos) {
-      _v.copy(p).applyQuaternion(_q);
-      minX = Math.min(minX, _v.x); maxX = Math.max(maxX, _v.x);
-      minY = Math.min(minY, _v.y); maxY = Math.max(maxY, _v.y);
+  // Find a translation and scale that put the whole default silhouette
+  // inside the available rectangle, including the book nearest the camera.
+  #fitHomeView(left, right, top, bottom) {
+    const { W, H } = this.layoutInfo;
+    const k = this.pxToWorld;
+    const cx = ((left + right - W) / 2) * k, cy = ((H - top - bottom) / 2) * k;
+    const halfW = Math.max(20, (right-left)/2) * 0.94 * k;
+    const halfH = Math.max(20, (bottom-top)/2) * 0.90 * k;
+    if (!this.homePoints) {
+      _q.setFromEuler(_e.set(this.defaultPitch, this.defaultYaw, 0, 'XYZ'));
+      this.homePoints = this.slotPos.map((p) => p.clone().applyQuaternion(_q));
     }
-    return { w: maxX - minX + 1.5, h: maxY - minY + 1.5 };
+    let low = 0, high = 1.25*halfW/this.analysis.radiusXZ;
+    this.tCenterX = cx;
+    this.tCenterY = cy;
+    for (let step = 0; step < 10; step++) {
+      const scale = (low+high)/2;
+      let xMin = -Infinity, xMax = Infinity, yMin = -Infinity, yMax = Infinity;
+      for (const p of this.homePoints) {
+        // A projected coordinate is (translation + scale * p) / depth.
+        const depth = 1 - p.z*scale/CAM_Z;
+        xMin = Math.max(xMin, (cx-halfW)*depth - p.x*scale);
+        xMax = Math.min(xMax, (cx+halfW)*depth - p.x*scale);
+        yMin = Math.max(yMin, (cy-halfH)*depth - p.y*scale);
+        yMax = Math.min(yMax, (cy+halfH)*depth - p.y*scale);
+      }
+      if (xMin <= xMax && yMin <= yMax) {
+        low = scale;
+        this.tCenterX = (xMin+xMax)/2;
+        this.tCenterY = (yMin+yMax)/2;
+      } else high = scale;
+    }
+    this.tBaseScale = low;
   }
 
   setTrayVisible(v) { this.tTrayVisible = v ? 1 : 0; }
@@ -535,7 +552,11 @@ export class SculptureView {
     this.tZoom = 1;
     this.spin = 0;
   }
-  startShowcase() { this.autoSpin = 0.45; this.tPitch = 0.22; this.tZoom = 1; }
+  startShowcase() {
+    this.autoSpin = this.puzzle.patches ? 0.16 : 0.45;
+    this.tPitch = this.defaultPitch;
+    this.tZoom = 1;
+  }
 
   // Turn the sculpture so slot i faces the player. Resolves when mostly there.
   focusSlot(i, ms = 520) {
@@ -600,9 +621,10 @@ export class SculptureView {
 
   // ------------------------------------------------------- selection / fx
 
-  setSelected(loc) {
+  setSelected(loc, members = []) {
     const prev = this.selected;
     this.selected = loc;
+    this.selectedSlots = new Set(loc?.kind === SLOT ? (members.length ? members : [loc.i]) : []);
     if (!loc) this.setTargets([], null);
     // Settle whatever was lifted before (the per-frame update stops touching it).
     if (prev?.kind === TRAY || loc?.kind === TRAY) this.#writeTray();
@@ -625,52 +647,45 @@ export class SculptureView {
     let pending = res.flights.length;
     const lockedSet = new Set(res.locked);
     this.group.updateMatrixWorld();
+    // Clear departing gems before any land. A tray well can be both an
+    // origin and a destination, or retain part of its original stack.
+    for (const f of res.flights) this.#transferShown(f.from, f.color, -1);
     res.flights.forEach((f, k) => {
-      const mesh = this.flyerPool.find((m) => !m.visible) || this.flyerPool[0];
-      mesh.material.color.copy(this.colors[f.color]);
-      mesh.visible = true;
-      // The gem leaves its spot; it reappears at the destination on landing.
-      this.#hide(f.from, true);
       const dist = this.#worldOf(f.from, _v).distanceTo(this.#worldOf(f.to, _v2));
+      const stagger = Math.min(0.034, 0.34 / res.flights.length);
       this.flights.push({
         ...f,
-        mesh,
-        t0: this.time + k * 0.05,
+        t0: this.time + k * stagger,
         dur: clamp(0.3 + dist * 0.012, 0.34, 0.6),
         land: () => {
-          mesh.visible = false;
-          this.#setShown(f.to, f.color);
-          this.#hide(f.to, false);
+          this.#transferShown(f.to, f.color, 1);
           const lockedNow = f.to.kind === SLOT && lockedSet.has(f.to.i);
           if (lockedNow) {
             this.shownLocked[f.to.i] = 1;
             this.#writeSocket(f.to.i);
             this.pops.set(f.to.i, this.time);
-            this.burst(f.to.i, f.color);
+            this.burst(f.to.i, f.color, res.locked.length > 3 ? 0.4 : 1);
           }
           onLand?.(f, lockedNow);
           if (--pending === 0) onDone?.();
         },
       });
     });
-    // A plain move (no swap) leaves an empty spot behind right away.
-    if (res.flights.length === 1) {
-      const from = res.flights[0].from;
-      this.#setShown(from, -1);
-      this.#hide(from, false);
-    }
   }
 
   get busy() { return this.flights.length > 0; }
 
-  #hide(l, h) {
-    if (l.kind === SLOT) { this.hiddenSlot[l.i] = h ? 1 : 0; this.#writeSlot(l.i); this.#writeSocket(l.i); }
-    else { this.hiddenTray[l.i] = h ? 1 : 0; this.#writeTray(); }
-  }
-
-  #setShown(l, c) {
-    if (l.kind === SLOT) { this.shownSlot[l.i] = c; this.#writeSlot(l.i); this.#writeSocket(l.i); }
-    else { this.shownTray[l.i] = c; this.#writeTray(); }
+  #transferShown(l, color, delta) {
+    if (l.kind === SLOT) {
+      this.shownSlot[l.i] = delta > 0 ? color : -1;
+      this.#writeSlot(l.i);
+      this.#writeSocket(l.i);
+    } else {
+      this.shownCounts[l.i] += delta;
+      this.shownTray[l.i] = this.shownCounts[l.i] ? color : -1;
+      this.trayCountsDirty = true;
+      this.#writeTray();
+    }
   }
 
   // Instance changes are batched and uploaded once per frame.
@@ -831,7 +846,7 @@ export class SculptureView {
       if (!m) return;
       const ph = Math.sin(t * 5 + this.slotPhase[i]);
       m.position.copy(this.slotPos[i]).addScaledVector(this.slotNormal[i], 1.15 + 0.22 * ph);
-      m.scale.setScalar(1 + 0.1 * ph);
+      m.scale.setScalar((this.puzzle.patches ? 0.53 : 1) * (1 + 0.1 * ph));
     });
 
     this.#updateFlights(t);
@@ -865,33 +880,33 @@ export class SculptureView {
   }
 
   #updateFlights(t) {
+    this.flyers.count = this.flights.length;
     if (!this.flights.length) return;
     const done = [];
-    for (const f of this.flights) {
+    for (const [k, f] of this.flights.entries()) {
       const u = clamp((t - f.t0) / f.dur, 0, 1);
-      const e = easeInOut(u);
-      const p0 = this.#worldOf(f.from, new THREE.Vector3());
-      const p3 = this.#worldOf(f.to, new THREE.Vector3());
-      const n0 = this.#worldNormal(f.from, new THREE.Vector3());
-      const n3 = this.#worldNormal(f.to, new THREE.Vector3());
+      const e = easeInOut(u), a = 1 - e;
+      const p0 = this.#worldOf(f.from, _v);
+      const p3 = this.#worldOf(f.to, _v2);
       const lift = Math.max(1.5, p0.distanceTo(p3) * 0.35);
-      const toCam = new THREE.Vector3(0, 0, 1);
-      const p1 = p0.clone().addScaledVector(n0, lift).addScaledVector(toCam, lift * 0.5);
-      const p2 = p3.clone().addScaledVector(n3, lift).addScaledVector(toCam, lift * 0.5);
-      const a = 1 - e;
-      f.mesh.position.set(0, 0, 0)
-        .addScaledVector(p0, a * a * a)
-        .addScaledVector(p1, 3 * a * a * e)
-        .addScaledVector(p2, 3 * a * e * e)
-        .addScaledVector(p3, e * e * e);
+      const n0 = this.#worldNormal(f.from, flightNormal0);
+      const n3 = this.#worldNormal(f.to, flightNormal1);
+      // Cubic with controls lifted off each surface and toward the camera.
+      flightPosition.copy(p0).multiplyScalar(a*a*(1+2*e))
+        .addScaledVector(p3, e*e*(1+2*a))
+        .addScaledVector(n0, 3*a*a*e*lift).addScaledVector(n3, 3*a*e*e*lift);
+      flightPosition.z += 1.5*a*e*lift;
       const s0 = this.#scaleOf(f.from), s3 = this.#scaleOf(f.to);
-      f.mesh.scale.setScalar((s0 + (s3 - s0) * e) * (1 + 0.25 * Math.sin(Math.PI * u)));
-      this.#quatOf(f.from, _q);
-      this.#quatOf(f.to, _q2);
-      f.mesh.quaternion.slerpQuaternions(_q, _q2, e);
-      _q.setFromAxisAngle(_v.set(0.3, 1, 0.2).normalize(), Math.sin(Math.PI * u) * 2.2);
-      f.mesh.quaternion.multiply(_q);
+      _s.setScalar((s0 + (s3-s0)*e) * (1 + 0.25*Math.sin(Math.PI*u)));
+      this.#quatOf(f.from, _q).slerp(this.#quatOf(f.to, _q2), e);
+      _q2.setFromAxisAngle(flightAxis, Math.sin(Math.PI*u)*2.2);
+      this.flyers.setMatrixAt(k, _m.compose(flightPosition, _q.multiply(_q2), _s));
+      this.flyers.setColorAt(k, this.colors[f.color]);
       if (u >= 1) done.push(f);
+    }
+    for (const [attribute, stride] of [[this.flyers.instanceMatrix, 16], [this.flyers.instanceColor, 3]]) {
+      attribute.addUpdateRange(0, this.flyers.count * stride);
+      attribute.needsUpdate = true;
     }
     if (done.length) {
       this.flights = this.flights.filter((f) => !done.includes(f));

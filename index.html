@@ -21,8 +21,10 @@
     <div id="tray" class="tray" aria-hidden="true"></div>
     <canvas id="stage" aria-label="Gem sculpture. Drag to rotate, tap gems to move them."></canvas>
 
+    <div id="tray-counts" aria-hidden="true"></div>
+
     <header id="hud" class="hud">
-      <div class="level-chip"><span class="level-num">Level 1</span><span id="level-title" class="level-title">Mystery</span></div>
+      <div class="level-chip"><span id="level-num" class="level-num">Level 1</span><span id="level-title" class="level-title">Mystery</span></div>
       <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
         <svg class="gem-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 8.5 12 22 3 8.5Z" fill="#f4a95b"/><path d="M3 8.5h18L12 22Z" fill="#e2893b"/><path d="M8 8.5 12 2l4 6.5Z" fill="#ffe0ad"/></svg>
         <div class="bar"><div id="progress-fill" class="fill"></div></div>
@@ -56,11 +58,12 @@
       <div class="card">
         <div class="card-gem">💎</div>
         <h1>Mystery Gem Sculpture</h1>
-        <p class="sub">Someone special is hiding in this sparkly sculpture. Put the loose gems back to reveal who!</p>
+        <nav id="level-picker" aria-label="Choose a level"></nav>
+        <p id="intro-sub" class="sub">Someone special is hiding in this sparkly sculpture. Put the loose gems back to reveal who!</p>
         <ol class="steps">
           <li><span class="step-ico">↻</span><span><b>Drag</b> to spin the sculpture</span></li>
-          <li><span class="step-ico">👆</span><span><b>Tap</b> a wiggly gem or a tray gem</span></li>
-          <li><span class="step-ico">✨</span><span><b>Tap</b> a glowing spot that matches its color</span></li>
+          <li><span class="step-ico">👆</span><span id="step-pick"><b>Tap</b> a wiggly gem or a tray gem</span></li>
+          <li><span class="step-ico">✨</span><span id="step-place"><b>Tap</b> a glowing spot that matches its color</span></li>
         </ol>
         <button id="btn-start" class="pill-btn big">Let's sparkle!</button>
       </div>
@@ -69,7 +72,7 @@
     <div id="win" class="overlay" hidden>
       <div class="card win-card">
         <div class="confetti" aria-hidden="true"></div>
-        <div class="card-gem">🐾</div>
+        <div id="win-icon" class="card-gem">🐾</div>
         <h1 id="win-title">You did it!</h1>
         <p class="sub">Masterpiece complete ✨</p>
         <div class="stats">
@@ -78,6 +81,7 @@
           <div><b id="stat-hints">0</b><span>hints</span></div>
         </div>
         <div class="row">
+          <a id="btn-next" class="pill-btn" hidden>Next level</a>
           <button id="btn-admire" class="pill-btn ghost">Admire</button>
           <button id="btn-share" class="pill-btn ghost">Share</button>
           <button id="btn-replay" class="pill-btn">Play again</button>

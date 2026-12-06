@@ -4,6 +4,8 @@
 // cell ({kind:'t', i}). Gems are interchangeable within a color, so state is
 // just "which color sits where". A slot locks once it holds its target color.
 
+import { PatchRules } from './patches.js';
+
 export const SLOT = 's';
 export const TRAY = 't';
 
@@ -34,7 +36,7 @@ export class Puzzle {
   // real gems are scattered onto disguise-colored slots elsewhere. Players
   // then fill the word in a few scattered spots at a time (see
   // secretFrontier()), so it stays unreadable until most of it is placed.
-  constructor(analysis, { count = 36, trayCapacity = 20, seed = 1, exclude = new Set(), secret = [], disguise = -1 } = {}) {
+  constructor(analysis, { count = 36, trayCapacity = 20, seed = 1, exclude = new Set(), secret = [], disguise = -1, patchColors } = {}) {
     this.analysis = analysis;
     this.exclude = exclude; // slots that never get scrambled
     this.n = analysis.surface.length;
@@ -43,6 +45,7 @@ export class Puzzle {
     this.disguise = disguise;
     this.secret = disguise >= 0 ? secret.filter((i) => this.target[i] !== disguise) : [];
     this.secretSet = new Set(this.secret);
+    this.patches = patchColors ? new PatchRules(this, patchColors) : null;
     this.#buildSecretGraph();
     this.reset(count, seed);
   }
@@ -55,6 +58,8 @@ export class Puzzle {
     this.tray = new Int8Array(this.trayCapacity).fill(-1);
     this.moves = 0;
     this.hintsUsed = 0;
+
+    if (this.patches) { this.patches.scramble(count, rng); return; }
 
     // Order in which the word's spots open up: round-robin across letters,
     // random within each, so no letter takes shape early.
@@ -253,6 +258,7 @@ export class Puzzle {
   // Move the gem at `from` to `to`, swapping if `to` holds a loose gem.
   // Returns the flights to animate and any slots that just locked, or null.
   move(from, to) {
+    if (this.patches) return this.patches.move(from, to);
     if (sameLoc(from, to) || !this.canPick(from) || this.isLocked(to)) return null;
     const a = this.colorAt(from);
     const b = this.colorAt(to);
@@ -295,6 +301,7 @@ export class Puzzle {
   // A helpful next move. `score(slotIndex)` (0..1) lets the view prefer
   // destinations that are already facing the player.
   findHint(score = () => 0) {
+    if (this.patches) return this.patches.findHint(score);
     const hidden = this.hiddenSecret();
     const open = this.puzzleSlots.filter((i) => !this.locked[i] && !hidden.has(i));
     let best = null, bestScore = -Infinity;

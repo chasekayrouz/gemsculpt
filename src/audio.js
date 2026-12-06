@@ -78,12 +78,12 @@ export class Sfx {
     src.start();
   }
 
-  lock() {
+  lock(note) {
     if (!this.#ok()) return;
     const now = performance.now();
     this.combo = now - this.lastLock < 2600 ? this.combo + 1 : 0;
     this.lastLock = now;
-    const f = PENTA[Math.min(this.combo, PENTA.length - 1)];
+    const f = PENTA[Math.min(note ?? this.combo, PENTA.length - 1)];
     this.#bell(f, 0.16);
     this.#bell(f * 2, 0.05, 0.05);
   }

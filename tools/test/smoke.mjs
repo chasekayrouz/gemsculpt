@@ -1,7 +1,8 @@
 // Headless smoke test using the system Chrome:
-//   node tools/test/smoke.mjs [outDir] [phone|desktop]
+//   node tools/test/smoke.mjs [outDir] [phone|landscape|desktop] [level]
 // Loads dist/index.html, checks for console errors, plays a few moves by
 // tapping real screen coordinates, then auto-solves and screenshots the win.
+import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
 import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,7 @@ import path from 'node:path';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const outDir = path.resolve(process.argv[2] || path.join(root, 'tools/test/out'));
 const device = process.argv[3] || 'phone';
+const level = Number(process.argv[4] || 1);
 await mkdir(outDir, { recursive: true });
 
 const browser = await puppeteer.launch({
@@ -30,7 +32,7 @@ await page.setViewport(vp);
 const touch = !!vp.hasTouch;
 const inView = async (sel) => page.evaluate((sel) => {
   const r = document.querySelector(sel).getBoundingClientRect();
-  return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth;
+  return r.width > 0 && r.height > 0 && r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth;
 }, sel);
 
 const errors = [];
@@ -38,8 +40,11 @@ page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') 
 page.on('pageerror', (e) => errors.push(`[pageerror] ${e.message}`));
 
 // GEMSCULPT_URL=https://... tests a deployed copy instead of dist/index.html.
-const url = (process.env.GEMSCULPT_URL || 'file://' + path.join(root, 'dist/index.html')) + '?seed=7';
-await page.goto(url, { waitUntil: 'load' });
+const url = new URL(process.env.GEMSCULPT_URL || 'file://' + path.join(root, 'dist/index.html'));
+url.searchParams.set('seed', '7');
+url.searchParams.set('level', level);
+await page.goto(url.href, { waitUntil: 'load' });
+assert.equal(await page.$eval('#level-num', (el) => el.textContent), `Level ${level}`);
 await new Promise((r) => setTimeout(r, 800));
 await page.screenshot({ path: path.join(outDir, `${device}-0-intro.png`) });
 
@@ -48,7 +53,8 @@ const tap = async (x, y) => {
   else await page.mouse.click(x, y);
 };
 
-console.log('start button fully on screen:', await inView('#btn-start'));
+assert.ok(await inView('#btn-start'));
+assert.equal(await page.$eval('#level-picker a[aria-current]', (el) => el.textContent), `Level ${level}`);
 await page.click('#btn-start');
 await new Promise((r) => setTimeout(r, 2600));
 await page.screenshot({ path: path.join(outDir, `${device}-1-start.png`) });
@@ -56,7 +62,14 @@ await page.screenshot({ path: path.join(outDir, `${device}-1-start.png`) });
 // Play: pick a tray gem, then tap a matching target slot, via screen coords.
 const plan = await page.evaluate(() => {
   const { puzzle, view, ui } = window.gemsculpt;
-  const j = [...puzzle.tray].findIndex((c) => c >= 0);
+  let j = [...puzzle.tray].findIndex((c) => c >= 0);
+  // For the grouped level, tap a stack with a multi-gem opening in view.
+  if (puzzle.patches) {
+    const visibleStack = [...puzzle.tray].findIndex((c, k) => c >= 0 && puzzle.trayCounts[k] > 1 &&
+      puzzle.targetsFor(c).some((i) => view.projectSlot(i).facing > 0.3 && view.isUnobstructed(i) &&
+        puzzle.patches.neighbors[i].some((n) => !puzzle.locked[n] && puzzle.target[n] === c)));
+    if (visibleStack >= 0) j = visibleStack;
+  }
   const color = puzzle.tray[j];
   const r = ui.trayRect;
   const col = j % ui.cols, row = Math.floor(j / ui.cols);
@@ -73,7 +86,13 @@ const sel = await page.evaluate(() => {
   const targets = g.puzzle.targetsFor(color);
   // Find a visible target and turn to it if needed.
   let best = null;
-  for (const i of targets) { const p = g.view.projectSlot(i); if (!best || p.facing > best.facing) best = { i, ...p }; }
+  for (const i of targets) {
+    const p = g.view.projectSlot(i);
+    if (!g.view.isUnobstructed(i, p)) continue;
+    const score = p.facing + (g.puzzle.patches?.neighbors[i].some((n) => !g.puzzle.locked[n] && g.puzzle.target[n] === color) ? 1 : 0);
+    if (!best || score > best.score) best = { i, score, ...p };
+  }
+  if (!best) best = { i: targets[0], facing: -1 };
   return { sel, targets: targets.length, best };
 });
 console.log('selected', JSON.stringify(sel));
@@ -86,6 +105,8 @@ const target = await page.evaluate((i) => { const p = window.gemsculpt.view.proj
 await tap(target.x, target.y);
 await new Promise((r) => setTimeout(r, 900));
 const after = await page.evaluate(() => ({ remaining: window.gemsculpt.puzzle.remaining, moves: window.gemsculpt.puzzle.moves }));
+assert.equal(after.moves, 1);
+assert.ok(plan.remaining - after.remaining >= (level === 2 ? 2 : 1));
 console.log('after tap-move', JSON.stringify(after));
 await page.screenshot({ path: path.join(outDir, `${device}-3-moved.png`) });
 
@@ -109,43 +130,104 @@ const yaw1 = await page.evaluate(() => window.gemsculpt.view.tYaw);
 console.log('drag rotated yaw by', (yaw1 - yaw0).toFixed(2));
 await page.screenshot({ path: path.join(outDir, `${device}-4-rotated.png`) });
 
-// Hint race: move the hinted gem during the camera turn; hint must bail out
-// cleanly and hints must keep working afterwards.
-const race = await page.evaluate(async () => {
-  const g = window.gemsculpt;
-  const h = g.puzzle.findHint(() => 0);
-  const p = g.hint();
-  await new Promise((r) => setTimeout(r, 150));
-  const res = g.puzzle.move(h.from, h.to);
-  try { await p; } catch (e) { return 'threw: ' + e.message; }
-  await new Promise((r) => setTimeout(r, 900));
-  const before = g.puzzle.remaining;
-  await g.hint();
-  await new Promise((r) => setTimeout(r, 900));
-  return { movedManually: !!res, hintStillWorks: g.puzzle.remaining < before };
-});
-console.log('hint race', JSON.stringify(race));
-await page.evaluate(() => window.gemsculpt.view.syncFromPuzzle());
+// Compare the landed world and every visible stack against puzzle state.
+async function assertLanded() {
+  await page.waitForFunction(() => !window.gemsculpt.view.busy);
+  const same = await page.evaluate(() => {
+    const { puzzle: p, view: v } = window.gemsculpt;
+    return p.slot.every((c, i) => c === v.shownSlot[i] && p.locked[i] === v.shownLocked[i])
+      && p.tray.every((c, i) => c === v.shownTray[i] &&
+        (!p.trayCounts || (p.trayCounts[i] === v.shownCounts[i] &&
+         document.querySelectorAll('#tray-counts span')[i].textContent === (p.trayCounts[i] > 1 ? '×'+p.trayCounts[i] : ''))));
+  });
+  assert.ok(same, 'landed sculpture and tray match the puzzle');
+}
+await assertLanded();
+
+// Cancel a pending hint by tapping the tray during its camera turn.
+await page.click('#btn-hint');
+await tap(plan.trayXY.x, plan.trayXY.y);
+await new Promise((r) => setTimeout(r, 1100));
+assert.equal(await page.evaluate(() => window.gemsculpt.puzzle.moves), after.moves);
 
 // Hint button.
 const before = await page.evaluate(() => window.gemsculpt.puzzle.remaining);
 await page.click('#btn-hint');
 await new Promise((r) => setTimeout(r, 1900));
 const afterHint = await page.evaluate(() => window.gemsculpt.puzzle.remaining);
+assert.ok(afterHint < before);
+await assertLanded();
 console.log('hint: remaining', before, '->', afterHint);
 
 // Solve the rest.
-await page.evaluate(() => window.gemsculpt.solve(120));
+if (level === 2) {
+  // Pick the sculpture itself, confirm every neighbor lifts, then park the
+  // patch by tapping a well. This also catches badge / canvas hit conflicts.
+  await page.click('#btn-reset');
+  await new Promise((r) => setTimeout(r, 750));
+  const pick = await page.evaluate(() => {
+    const { puzzle: p, view: v } = window.gemsculpt;
+    for (const i of p.looseSlots()) {
+      const pos = v.projectSlot(i);
+      if (pos.facing < 0.3 || pos.x < 4 || pos.x > innerWidth-4 || pos.y > v.layoutInfo.sculpt.bottom ||
+          pos.y < v.layoutInfo.sculpt.top || v.pickSlot(pos.x, pos.y)?.slot !== i) continue;
+      const n = p.patches.members({kind:'s',i}).length;
+      if (n < 3) continue;
+      const c = p.slot[i];
+      const j = p.tray.includes(c) ? p.tray.indexOf(c) : p.tray.indexOf(-1);
+      return {x:pos.x, y:pos.y, n, j, previous:p.trayCounts[j], cell:v.layoutInfo.tray.cells[j]};
+    }
+  });
+  assert.ok(pick);
+  await tap(pick.x, pick.y);
+  assert.equal(await page.evaluate(() => window.gemsculpt.view.selectedSlots.size), pick.n);
+  await tap(pick.cell.x, pick.cell.y);
+  await assertLanded();
+  assert.equal(await page.evaluate((j) => window.gemsculpt.puzzle.trayCounts[j], pick.j), pick.previous+pick.n);
+  console.log('parked patch of', pick.n);
+}
+
+// Run the game loop through real animated moves. Advance just the animation
+// clock between moves so a full 250-gem test stays short on software WebGL.
+await page.evaluate(() => {
+  const g = window.gemsculpt;
+  while (!g.puzzle.solved) {
+    const h = g.puzzle.findHint();
+    if (!h || !g.move(h.from, h.to)) throw new Error('No move on the path to the reveal');
+    g.view.update(1.2);
+  }
+});
+await assertLanded();
 await new Promise((r) => setTimeout(r, 2600));
 await page.screenshot({ path: path.join(outDir, `${device}-5-revealing.png`) });
 await new Promise((r) => setTimeout(r, 3500));
-console.log('win buttons on screen:', await inView('#btn-replay'), await inView('#btn-share'), await inView('#btn-admire'));
+for (const id of ['#btn-replay','#btn-share','#btn-admire',...(level === 1 ? ['#btn-next'] : [])]) assert.ok(await inView(id), id);
 const fin = await page.evaluate(() => ({ state: window.gemsculpt.state, remaining: window.gemsculpt.puzzle.remaining, title: document.getElementById('level-title').textContent, revealed: window.gemsculpt.view.revealed }));
+assert.deepEqual(fin, { state: 'won', remaining: 0, title: level === 2 ? 'Mia' : 'Olly', revealed: true });
 console.log('final', JSON.stringify(fin));
 await page.screenshot({ path: path.join(outDir, `${device}-6-win.png`) });
-await page.click('#btn-admire').catch(() => {});
-await new Promise((r) => setTimeout(r, 1200));
-await page.screenshot({ path: path.join(outDir, `${device}-7-admire.png`) });
+await page.evaluate(() => {
+  Object.defineProperty(navigator, 'share', {configurable:true, value: async (data) => { window.sharedURL = data.url; }});
+});
+await page.click('#btn-share');
+const shared = new URL(await page.evaluate(() => window.sharedURL));
+assert.equal(shared.searchParams.get('level'), level === 2 ? '2' : null);
+if (level === 1) {
+  await Promise.all([page.waitForNavigation(), page.click('#btn-next')]);
+  assert.equal(await page.$eval('#level-num', (el) => el.textContent), 'Level 2');
+  await Promise.all([page.waitForNavigation(), page.click('#level-picker a:first-child')]);
+  assert.equal(await page.$eval('#level-num', (el) => el.textContent), 'Level 1');
+} else {
+  await page.click('#btn-admire');
+  await new Promise((r) => setTimeout(r, 1200));
+  await page.screenshot({ path: path.join(outDir, `${device}-7-admire.png`) });
+}
 
 console.log(errors.length ? 'CONSOLE:\n' + errors.join('\n') : 'no console errors');
+if (level === 2) {
+  await page.click('#btn-again');
+  assert.equal(await page.$eval('#level-title', (el) => el.textContent), 'Mystery');
+  assert.equal(await page.evaluate(() => window.gemsculpt.puzzle.remaining), 250);
+}
 await browser.close();
+assert.deepEqual(errors.filter((s) => s.startsWith('[pageerror]') || s.startsWith('[error]')), []);

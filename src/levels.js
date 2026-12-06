@@ -1,6 +1,8 @@
 import dog from './model/dog.js';
 
-// One level for the demo.
+import * as reader from './model/reader.js';
+
+// Level presentation and puzzle rules.
 // - title: the secret name, revealed only when the sculpture is complete.
 // - defaultView: starting yaw/pitch in radians.
 // - colorNames: neutral gem names for the UI (the palette's own names would
@@ -13,10 +15,21 @@ export const levels = [
   {
     ...dog,
     title: 'Olly',
+    winTitle: 'Good pup, Olly!',
+    icon: '🐾',
     hiddenTitle: 'Mystery',
     defaultView: { yaw: -0.32, pitch: 0.24 },
     colorNames: ['golden', 'cream', 'amber', 'espresso', 'rosewood', 'pink', 'blue', 'cherry'],
     secret: (v) => v.c === 3 && v.y <= 6,
     disguise: 6,
+  },
+  {
+    ...reader,
+    title: 'Mia',
+    winTitle: 'One more chapter, Mia!',
+    icon: '📖',
+    hiddenTitle: 'Mystery',
+    defaultView: { yaw: 0.48, pitch: 0.29 },
+    patchColors: [0, 1, 5, 6, 7, 8, 9, 10, 11, 14],
   },
 ];

@@ -5,8 +5,11 @@ const $ = (id) => document.getElementById(id);
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 
 export class UI {
-  constructor({ trayCapacity, palette, title }) {
+  constructor({ trayCapacity, palette, title, stacked }) {
     this.cap = trayCapacity;
+    this.stacked = stacked;
+    this.badges = [];
+    this.countLayer = $('tray-counts');
     this.palette = palette;
     this.cols = 10;
     this.rows = Math.ceil(trayCapacity / this.cols);
@@ -22,6 +25,12 @@ export class UI {
       const d = document.createElement('div');
       d.className = 'cell';
       this.el.tray.appendChild(d);
+      if (stacked) {
+        const count = document.createElement('span');
+        count.hidden = true;
+        this.countLayer.appendChild(count);
+        this.badges.push(count);
+      }
       return d;
     });
   }
@@ -51,7 +60,7 @@ export class UI {
     const padX = 12, padY = 10;
     let cols, rows, cell, tx, ty, tw, th, sculpt, clip, chip;
     if (landscape) {
-      cols = 4;
+      cols = this.stacked ? 2 : 4;
       rows = Math.ceil(this.cap / cols);
       cell = Math.floor(clamp((H - hudBottom - 12 - ins.b - padY * 2) / rows, 22, 50));
       tw = cell * cols + padX * 2;
@@ -64,9 +73,9 @@ export class UI {
       clip = this.trayHidden ? null : { x: 0, y: 0, w: tx - 6, h: H };
       chip = { x: (left + right) / 2, y: H - 44 - ins.b };
     } else {
-      cols = W < 560 ? 7 : 10;
+      cols = this.stacked ? 5 : W < 560 ? 7 : 10;
       rows = Math.ceil(this.cap / cols);
-      cell = Math.floor(clamp((Math.min(W - 24, 620) - padX * 2) / cols, 26, 54));
+      cell = Math.floor(clamp((Math.min(W - 24, 620) - padX * 2) / cols, 26, this.stacked ? 66 : 54));
       tw = cell * cols + padX * 2;
       th = cell * rows + padY * 2;
       tx = Math.round((W - tw) / 2);
@@ -91,6 +100,10 @@ export class UI {
       const x = tx + padX + (col + 0.5) * cell;
       const y = ty + padY + (row + 0.5) * cell;
       cells.push({ x, y });
+      if (this.stacked) {
+        this.badges[j].style.left = `${x + cell * 0.21}px`;
+        this.badges[j].style.top = `${y + cell * 0.23}px`;
+      }
       const s = this.cells[j].style;
       const d = cell * 0.86;
       s.width = s.height = `${d}px`;
@@ -115,7 +128,15 @@ export class UI {
     return j < this.cap ? j : -1;
   }
 
+  setTrayCounts(counts) {
+    this.badges.forEach((badge, j) => {
+      badge.hidden = counts[j] < 2;
+      badge.textContent = counts[j] > 1 ? `×${counts[j]}` : '';
+    });
+  }
+
   setTrayHidden(h) {
+    this.countLayer.hidden = h;
     this.trayHidden = h;
     this.el.tray.classList.toggle('hidden', h);
   }
@@ -144,6 +165,11 @@ export class UI {
 
   hideChip() { this.el.chip.classList.remove('show'); }
 
+  hideToast() {
+    clearTimeout(this.toastTimer);
+    this.el.toast.classList.remove('show');
+  }
+
   toast(text, ms = 2200) {
     const t = this.el.toast;
     t.textContent = text;
@@ -165,7 +191,7 @@ export class UI {
   }
 
   showWin({ title, moves, seconds, hints }) {
-    if (title) $('win-title').textContent = `Good pup, ${title}!`;
+    if (title) $('win-title').textContent = title;
     $('stat-moves').textContent = String(moves);
     $('stat-time').textContent = `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
     $('stat-hints').textContent = String(hints);
