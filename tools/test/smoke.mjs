@@ -4,6 +4,7 @@
 // tapping real screen coordinates, then auto-solves and screenshots the win.
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
+import { levels } from '../../src/levels.js';
 import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -77,6 +78,23 @@ const plan = await page.evaluate(() => {
   return { j, color, trayXY, total: puzzle.total, remaining: puzzle.remaining };
 });
 console.log('plan', JSON.stringify(plan));
+if (!url.searchParams.has('gems')) assert.equal(plan.total, levels[level - 1].defaultGems);
+if (level === 2 && !url.searchParams.has('gems')) {
+  // A dense color exceeded the old marker pool. Check the real renderer
+  // before the first move changes the available destinations.
+  const coverage = await page.evaluate(() => {
+    const { puzzle, view } = window.gemsculpt;
+    const byColor = [...puzzle.patches.candidates.keys()].map((color) => puzzle.targetsFor(color));
+    const targets = byColor.reduce((a, b) => a.length > b.length ? a : b);
+    view.setTargets(targets, puzzle.target[targets[0]]);
+    view.update(1/60);
+    const marked = view.markers.count;
+    view.setTargets([], null);
+    return { total: targets.length, marked };
+  });
+  assert.ok(coverage.total > 256);
+  assert.equal(coverage.marked, coverage.total);
+}
 await tap(plan.trayXY.x, plan.trayXY.y);
 await new Promise((r) => setTimeout(r, 400));
 const sel = await page.evaluate(() => {
@@ -188,7 +206,7 @@ if (level === 2) {
 }
 
 // Run the game loop through real animated moves. Advance just the animation
-// clock between moves so a full 250-gem test stays short on software WebGL.
+// clock between moves so a full round stays short on software WebGL.
 await page.evaluate(() => {
   const g = window.gemsculpt;
   while (!g.puzzle.solved) {
@@ -227,7 +245,7 @@ console.log(errors.length ? 'CONSOLE:\n' + errors.join('\n') : 'no console error
 if (level === 2) {
   await page.click('#btn-again');
   assert.equal(await page.$eval('#level-title', (el) => el.textContent), 'Mystery');
-  assert.equal(await page.evaluate(() => window.gemsculpt.puzzle.remaining), 250);
+  assert.equal(await page.evaluate(() => window.gemsculpt.puzzle.remaining), plan.total);
 }
 await browser.close();
 assert.deepEqual(errors.filter((s) => s.startsWith('[pageerror]') || s.startsWith('[error]')), []);

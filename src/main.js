@@ -8,12 +8,12 @@ import { levels } from './levels.js';
 
 const params = new URLSearchParams(location.search);
 const intParam = (k, d) => { const v = parseInt(params.get(k) ?? '', 10); return Number.isFinite(v) ? v : d; };
-const GEM_COUNT = Math.min(800, Math.max(4, intParam('gems', 250)));
 
 const PUBLIC_URL = 'https://chasekayrouz.github.io/gemsculpt/';
 
 const levelNumber = Math.min(levels.length, Math.max(1, intParam('level', 1)));
 const level = levels[levelNumber - 1];
+const GEM_COUNT = Math.min(800, Math.max(4, intParam('gems', level.defaultGems)));
 const stacked = !!level.patchColors;
 const TRAY_CAP = level.patchColors?.length ?? 20;
 

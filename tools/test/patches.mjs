@@ -38,7 +38,8 @@ assert.equal(fixture.move(tray(stored),board(1)).locked.length, 3);
 assert.equal(fixture.tray[stored], -1);
 
 const moves = [], grouped = [], largest = [];
-for (const count of [4,5,80,250,399,800]) for (let seed = 1; seed <= 40; seed++) {
+const counts = new Set([4,5,80,250,399,level.defaultGems,800]);
+for (const count of counts) for (let seed = 1; seed <= 40; seed++) {
   const p = make(count, seed);
   const rng = mulberry32(seed);
   const want = Array(level.palette.length).fill(0);
@@ -74,9 +75,30 @@ for (const count of [4,5,80,250,399,800]) for (let seed = 1; seed <= 40; seed++)
     });
     assert.deepEqual(have, want);
   }
-  if (count === 250) { moves.push(p.moves); grouped.push(multi); largest.push(peak); }
+  if (count === level.defaultGems) { moves.push(p.moves); grouped.push(multi); largest.push(peak); }
 }
 const range = (a) => [Math.min(...a), Math.max(...a)];
-console.log('240 rounds solved. Default rounds:', {
+console.log(`${counts.size * 40} rounds solved. Default rounds:`, {
   moves: range(moves), gemsInMultiFills: range(grouped), biggestFill: range(largest),
 });
+
+// Pace comparison across identical seeds. Pick a tray stack about two-thirds
+// of the time, otherwise a loose gem, then any matching target. This measures
+// placements; searching, turning and tapping take real player time.
+function mixedPlacements(count, seed) {
+  const p = make(count, seed);
+  const rng = mulberry32(seed + 1201);
+  const pick = (items) => items[Math.floor(rng() * items.length)];
+  while (!p.solved) {
+    const stacks = [...p.tray.keys()].filter((j) => p.trayCounts[j]);
+    const loose = p.looseSlots();
+    const from = stacks.length && (!loose.length || rng() < 0.65) ? tray(pick(stacks)) : board(pick(loose));
+    const to = board(pick(p.targetsFor(p.colorAt(from))));
+    assert.ok(p.move(from, to).locked.length > 0);
+  }
+  return p.moves;
+}
+for (const count of [250, level.defaultGems]) {
+  const samples = Array.from({ length: 40 }, (_, i) => mixedPlacements(count, i + 1)).sort((a, b) => a - b);
+  console.log(`${count} gems, mixed placements:`, { range: range(samples), median: (samples[19] + samples[20]) / 2 });
+}

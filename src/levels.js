@@ -14,6 +14,7 @@ import * as reader from './model/reader.js';
 export const levels = [
   {
     ...dog,
+    defaultGems: 250,
     title: 'Olly',
     winTitle: 'Good pup, Olly!',
     icon: '🐾',
@@ -25,6 +26,7 @@ export const levels = [
   },
   {
     ...reader,
+    defaultGems: 740,
     title: 'Mia',
     winTitle: 'One more chapter, Mia!',
     icon: '📖',

@@ -59,7 +59,7 @@ const starTexture = () => canvasTexture(128, (g, s) => {
   g.fill();
 });
 
-const ringTexture = () => canvasTexture(128, (g, s) => {
+const markerTexture = (color) => canvasTexture(128, (g, s) => {
   const h = s / 2;
   // Dark halo, then a bright white ring: readable on light and dark gems.
   g.lineWidth = s * 0.17;
@@ -72,15 +72,10 @@ const ringTexture = () => canvasTexture(128, (g, s) => {
   g.beginPath();
   g.arc(h, h, h * 0.66, 0, Math.PI * 2);
   g.stroke();
-});
-
-const dotTexture = () => canvasTexture(64, (g, s) => {
-  const h = s / 2;
-  g.fillStyle = 'rgba(255,255,255,1)';
+  g.fillStyle = color.getStyle();
   g.beginPath();
-  g.arc(h, h, h * 0.8, 0, Math.PI * 2);
+  g.arc(h, h, h * 0.3, 0, Math.PI * 2);
   g.fill();
-  g.fillStyle = 'rgba(255,255,255,0.0)';
 });
 
 const shadowTexture = () => canvasTexture(128, (g, s) => {
@@ -270,21 +265,18 @@ export class SculptureView {
 
   #buildFx() {
     const star = starTexture();
-    this.ringMat = new THREE.SpriteMaterial({ map: ringTexture(), transparent: true, depthWrite: false });
-    this.dotMat = new THREE.SpriteMaterial({ map: dotTexture(), transparent: true, depthWrite: false });
-    this.markers = Array.from({ length: 256 }, () => {
-      const g = new THREE.Group();
-      const ring = new THREE.Sprite(this.ringMat);
-      ring.scale.setScalar(2.4);
-      ring.renderOrder = 5;
-      const dot = new THREE.Sprite(this.dotMat);
-      dot.scale.setScalar(0.9);
-      dot.renderOrder = 6;
-      g.add(ring, dot);
-      g.visible = false;
-      this.group.add(g);
-      return g;
+    // A dense scramble can expose hundreds of destinations of one color.
+    // Draw all their camera-facing rings in one batch.
+    this.markerTextures = this.colors.map(markerTexture);
+    const markerMat = new THREE.MeshBasicMaterial({
+      map: this.markerTextures[0], transparent: true, depthWrite: false,
     });
+    this.markers = new THREE.InstancedMesh(new THREE.PlaneGeometry(2.4, 2.4), markerMat, this.n);
+    this.markers.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.markers.count = 0;
+    this.markers.frustumCulled = false;
+    this.markers.renderOrder = 5;
+    this.group.add(this.markers);
 
     this.sparks = Array.from({ length: 140 }, () => {
       const mat = new THREE.SpriteMaterial({ map: star, transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending });
@@ -634,8 +626,8 @@ export class SculptureView {
   setTargets(slots, color) {
     this.targets = slots;
     this.targetSet = new Set(slots);
-    if (color != null) this.dotMat.color.copy(this.colors[color]);
-    this.markers.forEach((m, k) => { m.visible = k < slots.length; });
+    if (color != null) this.markers.material.map = this.markerTextures[color];
+    this.markers.count = slots.length;
     for (let i = 0; i < this.n; i++) if (this.shownSlot[i] < 0) this.#writeSocket(i);
   }
 
@@ -841,13 +833,17 @@ export class SculptureView {
     if ((this.selected && this.selected.kind === TRAY) || Math.abs(prevTray - this.trayVisible) > 1e-4) this.#writeTray(t);
 
     // Target markers bob above the slots that want the selected color.
-    this.targets.forEach((i, k) => {
-      const m = this.markers[k];
-      if (!m) return;
-      const ph = Math.sin(t * 5 + this.slotPhase[i]);
-      m.position.copy(this.slotPos[i]).addScaledVector(this.slotNormal[i], 1.15 + 0.22 * ph);
-      m.scale.setScalar((this.puzzle.patches ? 0.53 : 1) * (1 + 0.1 * ph));
-    });
+    if (this.targets.length) {
+      _q.copy(this.group.quaternion).invert().multiply(this.camera.quaternion);
+      this.targets.forEach((i, k) => {
+        const ph = Math.sin(t * 5 + this.slotPhase[i]);
+        _v.copy(this.slotPos[i]).addScaledVector(this.slotNormal[i], 1.15 + 0.22 * ph);
+        _s.setScalar((this.puzzle.patches ? 0.53 : 1) * (1 + 0.1 * ph));
+        this.markers.setMatrixAt(k, _m.compose(_v, _q, _s));
+      });
+      this.markers.instanceMatrix.addUpdateRange(0, this.targets.length * 16);
+      this.markers.instanceMatrix.needsUpdate = true;
+    }
 
     this.#updateFlights(t);
     this.#updateSparks(dt);

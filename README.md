@@ -9,7 +9,7 @@ Choose a level on the start screen or continue to level 2 after finishing level 
 - **Level 1** — Tap a loose gem, then a matching spot. Gems swap when the spot is occupied. The dark lettering on the cushion fills in as you play.
 - **Level 2** — Tap one loose gem to lift every face-connected loose gem of that color. Tap a glowing spot and the patch fills matching neighbors, starting where you tapped. Displaced gems and any extras fly into the tray. Each tray well holds a whole stack of one color. Tap a stack to place it, or tap an empty or matching well to park a patch.
 
-Each level starts with 250 scrambled gems by default. Add `gems=80` to the URL for a quicker round, or `seed=123` to repeat a scramble. For example, `?level=2&gems=80&seed=123`.
+Level 1 starts with 250 scrambled gems. Level 2 starts with 740 and is tuned for about 15 minutes of relaxed play. Add `gems=250` to the level 2 URL for the original shorter round, or `seed=123` to repeat a scramble. For example, `?level=2&gems=250&seed=123`.
 
 ## Development
 
