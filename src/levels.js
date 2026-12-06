@@ -26,12 +26,11 @@ export const levels = [
   },
   {
     ...reader,
-    defaultGems: 740,
+    defaultGems: 2380,
     title: 'Mia',
     winTitle: 'One more chapter, Mia!',
     icon: '📖',
     hiddenTitle: 'Mystery',
     defaultView: { yaw: 0.48, pitch: 0.29 },
-    patchColors: [0, 1, 5, 6, 7, 8, 9, 10, 11, 14],
   },
 ];

@@ -93,10 +93,12 @@ export function analyzeModel(model) {
   const dirs = viewDirections(48, -0.45);
   const step = 0.45;
   for (const s of surface) {
-    let free = 0, total = 0;
+    let free = 0, total = 0, bestFacing = 0.3;
+    s.clearView = null;
     for (const d of dirs) {
       // Only directions on the outward-facing hemisphere count.
-      if (d[0] * s.normal[0] + d[1] * s.normal[1] + d[2] * s.normal[2] < 0.05) continue;
+      const facing = d[0] * s.normal[0] + d[1] * s.normal[1] + d[2] * s.normal[2];
+      if (facing < 0.05) continue;
       total++;
       let px = s.x + d[0] * 0.7, py = s.y + d[1] * 0.7, pz = s.z + d[2] * 0.7;
       let blocked = false;
@@ -106,7 +108,15 @@ export function analyzeModel(model) {
         if (!(rx === s.x && ry === s.y && rz === s.z) && occ(rx, ry, rz)) { blocked = true; break; }
         px += d[0] * step; py += d[1] * step; pz += d[2] * step;
       }
-      if (!blocked) free++;
+      if (!blocked) {
+        free++;
+        // Keep a clear, reasonably front-on direction within the orbit
+        // controls' pitch range, even for regions shaded by nearby geometry.
+        if (d[1] >= -0.20 && d[1] <= 0.85 && facing > bestFacing) {
+          s.clearView = d;
+          bestFacing = facing;
+        }
+      }
     }
     s.exposure = total ? free / total : 0;
   }
@@ -121,6 +131,7 @@ export function analyzeModel(model) {
   return {
     surface,
     inner,
+    occupied: occ,
     radius: radius + 0.8,
     radiusXZ: radiusXZ + 0.8,
     min: [minX - cx, minY - cy, minZ - cz],

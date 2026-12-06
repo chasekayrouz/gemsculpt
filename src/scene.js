@@ -552,10 +552,10 @@ export class SculptureView {
 
   // Turn the sculpture so slot i faces the player. Resolves when mostly there.
   focusSlot(i, ms = 520) {
+    const dir = this.puzzle.patches && this.surface[i].clearView;
     const nrm = this.slotNormal[i];
-    const yaw = Math.atan2(-nrm.x, nrm.z);
-    const zr = -nrm.x * Math.sin(yaw) + nrm.z * Math.cos(yaw);
-    const pitch = clamp(Math.atan2(nrm.y, zr) * 0.8 + 0.15, PITCH_MIN, PITCH_MAX);
+    const yaw = dir ? Math.atan2(-dir[0], dir[2]) : Math.atan2(-nrm.x, nrm.z);
+    const pitch = dir ? Math.asin(dir[1]) : clamp(Math.asin(nrm.y) * 0.8 + 0.15, PITCH_MIN, PITCH_MAX);
     this.spin = 0;
     this.autoSpin = 0;
     this.tYaw = this.yaw + wrapAngle(yaw - this.yaw);

@@ -10,13 +10,27 @@ export class PatchRules {
     this.p = puzzle;
     const surface = puzzle.analysis.surface;
     const at = new Map(surface.map(({ x,y,z }, i) => [`${x},${y},${z}`, i]));
-    this.neighbors = surface.map(({ x,y,z }) => faces
-      .map(([dx,dy,dz]) => at.get(`${x+dx},${y+dy},${z+dz}`))
-      .filter((i) => i !== undefined));
+    this.neighbors = surface.map(({ x,y,z }, i) => {
+      const sides = faces.map(([dx,dy,dz]) => {
+        const id = at.get(`${x+dx},${y+dy},${z+dz}`);
+        return { dx, dy, dz, id, solid: puzzle.analysis.occupied?.(x+dx,y+dy,z+dz) ?? (id !== undefined) };
+      });
+      const adjacent = sides.map((side) => side.id).filter((j) => j !== undefined);
+      const openSides = sides.filter((side) => !side.solid);
+      // On a curved shell, consecutive exposed faces often meet along the
+      // edge of a stair step. Follow that edge around its solid support.
+      for (const solid of sides.filter((side) => side.solid)) {
+        for (const air of openSides) {
+          const j = at.get(`${x+solid.dx+air.dx},${y+solid.dy+air.dy},${z+solid.dz+air.dz}`);
+          if (j !== undefined && j !== i) adjacent.push(j);
+        }
+      }
+      return adjacent;
+    });
     this.candidates = new Map(colors.map((color) => [color, []]));
     if (this.candidates.size > puzzle.trayCapacity) throw new Error('Each playable color needs a tray well');
     surface.forEach((s, i) => {
-      if (!puzzle.exclude.has(i) && s.exposure >= 0.36 && s.normal[1] >= -0.5 && s.pos[1] > puzzle.analysis.min[1])
+      if (!puzzle.exclude.has(i) && s.clearView && s.normal[1] >= -0.5 && s.pos[1] > puzzle.analysis.min[1])
         this.candidates.get(s.c)?.push(i);
     });
   }
@@ -40,15 +54,12 @@ export class PatchRules {
     p.puzzleSlots = [];
     p.trayCounts = new Uint16Array(p.trayCapacity);
     const available = new Set([...this.candidates.values()].flat());
+    count = Math.min(count, available.size);
     const pick = (limit, otherColor) => {
-      const pools = [...this.candidates]
-        .filter(([color]) => color !== otherColor)
-        .map(([, ids]) => ids.filter((i) => available.has(i)))
-        .filter((ids) => ids.length);
+      const seeds = [...available].filter((i) => p.target[i] !== otherColor);
       let best = [];
-      for (let attempt = 0; attempt < 48 && pools.length; attempt++) {
-        const ids = pools[Math.floor(rng()*pools.length)];
-        const i = ids[Math.floor(rng()*ids.length)];
+      for (let attempt = 0; attempt < 48 && seeds.length; attempt++) {
+        const i = seeds[Math.floor(rng() * seeds.length)];
         const color = p.target[i];
         const patch = this.region(i, (j) => available.has(j) && p.target[j] === color, limit);
         if (patch.length > best.length) best = patch;
@@ -64,7 +75,7 @@ export class PatchRules {
     };
     for (let pair = 0; p.puzzleSlots.length + 1 < count; pair++) {
       const left = count - p.puzzleSlots.length;
-      const size = Math.min(Math.floor(left/2), 6 + Math.floor(rng()*9));
+      const size = Math.min(Math.floor(left/2), 14 + Math.floor(rng()*19));
       const a = pick(size);
       if (!a.length) break;
       const b = pick(a.length, p.target[a[0]]);
@@ -79,12 +90,12 @@ export class PatchRules {
       }
       if (open) this.store(cb, n);
     }
-    if (count - p.puzzleSlots.length === 1) {
-      const [i] = pick(1);
-      if (i !== undefined) {
-        this.store(p.target[i], 1);
-        scrambleSlot(i, -1);
-      }
+    // An odd last gem, or a surplus of one color, cannot be swapped.
+    // Bank the remaining patches so every requested slot starts out of place.
+    while (p.puzzleSlots.length < count) {
+      const patch = pick(Math.min(32, count - p.puzzleSlots.length));
+      this.store(p.target[patch[0]], patch.length);
+      for (const i of patch) scrambleSlot(i, -1);
     }
   }
 

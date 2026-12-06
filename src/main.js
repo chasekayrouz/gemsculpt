@@ -13,8 +13,9 @@ const PUBLIC_URL = 'https://chasekayrouz.github.io/gemsculpt/';
 
 const levelNumber = Math.min(levels.length, Math.max(1, intParam('level', 1)));
 const level = levels[levelNumber - 1];
-const GEM_COUNT = Math.min(800, Math.max(4, intParam('gems', level.defaultGems)));
 const stacked = !!level.patchColors;
+const requestedGems = Math.max(4, intParam('gems', level.defaultGems));
+const GEM_COUNT = stacked ? requestedGems : Math.min(800, requestedGems);
 const TRAY_CAP = level.patchColors?.length ?? 20;
 
 function levelURL(number, base = location.href) {

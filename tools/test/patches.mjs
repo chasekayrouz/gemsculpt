@@ -15,7 +15,7 @@ const tray = (i) => ({ kind: TRAY, i });
 // A small controlled layout exercises a 7-gem pickup, a 3-gem deposit
 // onto occupied sockets, and a 4-gem remainder all sharing one transition.
 const slots = [0,1,2,3,4,5,6,7,8,9,12,13,14,15].map((x) => ({
-  x, y: 1, z: 0, c: x < 7 ? 1 : 0, normal: [0,1,0], pos: [x,1,0], exposure: 1,
+  x, y: 1, z: 0, c: x < 7 ? 1 : 0, normal: [0,1,0], pos: [x,1,0], exposure: 1, clearView: [0,0,1],
 }));
 const fixture = new Puzzle({ surface: slots, min:[0,0,0] }, {
   count: 4, seed: 1, patchColors:[0,1], trayCapacity:2,
@@ -37,14 +37,41 @@ const stored = fixture.tray.indexOf(1);
 assert.equal(fixture.move(tray(stored),board(1)).locked.length, 3);
 assert.equal(fixture.tray[stored], -1);
 
+// Two matching steps wrap around a solid support. A diagonal across empty
+// space must stay separate, even with the same loose color on both sides.
+const staircase = analyzeModel({ size: [3,4,1], voxels: [[0,1,0,1],[1,1,0,0],[1,2,0,1],[2,3,0,1]] });
+const steps = new Puzzle(staircase, { count: 4, seed: 1, patchColors: [0,1], trayCapacity: 2 });
+steps.slot.fill(0);
+steps.locked.set([0,1,0,0]);
+assert.deepEqual(steps.patches.members(board(0)), [0,2]);
+assert.deepEqual(steps.patches.members(board(3)), [3]);
+
+// With only one playable color the entire requested patch starts in the tray.
+const banked = new Puzzle({ surface: slots, min: [0,0,0] }, { count: 9999, seed: 1, patchColors: [1], trayCapacity: 1 });
+assert.equal(banked.remaining, 7);
+assert.equal(banked.trayCounts[0], 7);
+assert.equal(banked.move(tray(0), board(0)).locked.length, 7);
+assert.ok(banked.solved);
+
 const moves = [], grouped = [], largest = [];
-const counts = new Set([4,5,80,250,399,level.defaultGems,800]);
+const counts = new Set([4,5,80,250,399,740,800,level.defaultGems]);
 for (const count of counts) for (let seed = 1; seed <= 40; seed++) {
   const p = make(count, seed);
   const rng = mulberry32(seed);
   const want = Array(level.palette.length).fill(0);
   for (const i of p.puzzleSlots) want[p.target[i]]++;
   assert.equal(p.remaining, count);
+  if (count === level.defaultGems) {
+    // The old opening could leave the entire face or rug in place.
+    for (const name of ['Onyx', 'Peach', 'Rose']) {
+      const c = level.palette.findIndex((color) => color.name === name);
+      const ids = p.patches.candidates.get(c);
+      assert.ok(ids.filter((i) => !p.locked[i]).length >= ids.length * 0.8, name);
+    }
+    const loose = p.looseSlots();
+    const inPatches = loose.filter((i) => p.patches.neighbors[i].some((j) => !p.locked[j] && p.slot[j] === p.slot[i]));
+    assert.ok(inPatches.length > loose.length * 0.95, 'loose gems start in connected patches');
+  }
   let multi = 0, peak = 0;
   while (!p.solved) {
     const h = p.findHint();
