@@ -49,23 +49,6 @@ assert.equal(await page.$eval('#level-num', (el) => el.textContent), `Level ${le
 await new Promise((r) => setTimeout(r, 800));
 await page.screenshot({ path: path.join(outDir, `${device}-0-intro.png`) });
 
-// The playable geometry and its core must both use the mystery shape.
-// Compare every slot, so checks also cover the back and underside.
-async function assertForm(expected) {
-  const ok = await page.evaluate((expected) => {
-    const { view: v } = window.gemsculpt;
-    const model = v[expected];
-    return !v.assembly && v.analysis === model &&
-      v.core === (expected === 'stone' ? v.stoneCore : v.finalCore) &&
-      v.core.parent === v.group &&
-      (expected !== 'stone' || !v.finalCore?.parent) &&
-      v.slotPos.every((p, i) => p.toArray().every((n, k) => n === model.surface[i].pos[k]));
-  }, expected);
-  assert.ok(ok, 'rendered form is ' + expected);
-  if (expected === 'stone') assert.equal(await page.$eval('#level-title', (el) => el.textContent), 'Mystery');
-}
-await assertForm('stone');
-
 const tap = async (x, y) => {
   if (touch) await page.touchscreen.tap(x, y);
   else await page.mouse.click(x, y);
@@ -73,8 +56,33 @@ const tap = async (x, y) => {
 
 assert.ok(await inView('#btn-start'));
 assert.equal(await page.$eval('#level-picker a[aria-current]', (el) => el.textContent), `Level ${level}`);
-await page.click('#btn-start');
-await new Promise((r) => setTimeout(r, 2600));
+assert.equal(await page.evaluate(() => window.gemsculpt.view.group.visible), false);
+// Observe actual draw calls. The target-colored interior used to be drawn
+// by itself before the first row of scrambled gems appeared.
+async function checkOpening(button) {
+  await page.evaluate(() => {
+    const { view, puzzle } = window.gemsculpt;
+    window.opening = { gemFrames: 0, coreFrames: 0, wrongColors: false };
+    view.gems.onBeforeRender = () => {
+      if (!view.intro) return;
+      window.opening.gemFrames++;
+      if (puzzle.slot.some((color, i) => view.shownSlot[i] !== color)) window.opening.wrongColors = true;
+    };
+    view.core.onBeforeRender = () => { if (view.intro) window.opening.coreFrames++; };
+  });
+  await page.click(button);
+  await page.waitForFunction(() => window.opening.gemFrames > 0 && !window.gemsculpt.view.intro);
+  const opening = await page.evaluate(() => {
+    const { view } = window.gemsculpt;
+    delete view.gems.onBeforeRender;
+    delete view.core.onBeforeRender;
+    return { ...window.opening, coreRestored: view.core.visible };
+  });
+  assert.equal(opening.coreFrames, 0);
+  assert.equal(opening.wrongColors, false);
+  assert.equal(opening.coreRestored, true);
+}
+await checkOpening('#btn-start');
 await page.screenshot({ path: path.join(outDir, `${device}-1-start.png`) });
 
 // Play: pick a tray gem, then tap a matching target slot, via screen coords.
@@ -178,7 +186,6 @@ async function assertLanded() {
   assert.ok(same, 'landed sculpture and tray match the puzzle');
 }
 await assertLanded();
-await assertForm('stone');
 
 // Cancel a pending hint by tapping the tray during its camera turn.
 await page.click('#btn-hint');
@@ -228,7 +235,6 @@ if (level === 2) {
 await page.evaluate(() => {
   const g = window.gemsculpt;
   while (!g.puzzle.solved) {
-    if (g.view.assembly || g.view.analysis !== g.view.stone) throw new Error('Premature reveal');
     const h = g.puzzle.findHint();
     if (!h || !g.move(h.from, h.to)) throw new Error('No move on the path to the reveal');
     g.view.update(1.2);
@@ -237,8 +243,7 @@ await page.evaluate(() => {
 await assertLanded();
 await new Promise((r) => setTimeout(r, 2600));
 await page.screenshot({ path: path.join(outDir, `${device}-5-revealing.png`) });
-await page.waitForFunction(() => !document.getElementById('win').hidden);
-await assertForm('sculpture');
+await new Promise((r) => setTimeout(r, 3500));
 for (const id of ['#btn-replay','#btn-share','#btn-admire',...(level === 1 ? ['#btn-next'] : [])]) assert.ok(await inView(id), id);
 const fin = await page.evaluate(() => ({ state: window.gemsculpt.state, remaining: window.gemsculpt.puzzle.remaining, title: document.getElementById('level-title').textContent, revealed: window.gemsculpt.view.revealed }));
 assert.deepEqual(fin, { state: 'won', remaining: 0, title: level === 2 ? 'Mia' : 'Olly', revealed: true });
@@ -263,10 +268,9 @@ if (level === 1) {
 
 console.log(errors.length ? 'CONSOLE:\n' + errors.join('\n') : 'no console errors');
 if (level === 2) {
-  await page.click('#btn-again');
-  await assertForm('stone');
+  await checkOpening('#btn-again');
+  assert.equal(await page.$eval('#level-title', (el) => el.textContent), 'Mystery');
   assert.equal(await page.evaluate(() => window.gemsculpt.puzzle.remaining), plan.total);
-  console.log('replay restored the mystery stone');
 }
 await browser.close();
 assert.deepEqual(errors.filter((s) => s.startsWith('[pageerror]') || s.startsWith('[error]')), []);

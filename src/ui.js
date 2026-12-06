@@ -217,12 +217,11 @@ export class UI {
     }
   }
 
-  hideWin(immediate = false) {
+  hideWin() {
     this.winShown = false;
     const w = this.el.win;
     w.classList.add('fade');
-    if (immediate) w.hidden = true;
-    else setTimeout(() => { w.hidden = true; }, 360);
+    setTimeout(() => { w.hidden = true; }, 360);
   }
 
   setPlayAgainVisible(v) {
